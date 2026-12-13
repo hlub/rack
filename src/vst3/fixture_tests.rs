@@ -56,6 +56,44 @@ fn fixture_loads_processes_and_reports_its_counters() {
     assert_eq!(counters.points, [0; super::test_support::param::COUNT]);
 }
 
+/// Process `blocks` blocks through a fixture initialized in `mode` and say how many of
+/// its process calls were told the pass was offline, next to how many there were.
+fn process_calls_told_offline(mode: ProcessMode, blocks: usize) -> (u64, u64) {
+    let Some((scanner, info)) = fixture_info() else { return (0, 0) };
+    let mut plugin = scanner.load(&info).expect("the fixture should load");
+    plugin.initialize(48000.0, FIXTURE_BLOCK, mode).expect("initialize");
+    let mut buffers = Buffers::new(plugin.input_channels(), plugin.output_channels());
+    for _ in 0..blocks {
+        buffers
+            .with(|inputs, outputs| plugin.process(inputs, outputs, FIXTURE_BLOCK))
+            .expect("the fixture should process");
+    }
+    let counters = parse_fixture_state(&plugin.get_state().expect("the fixture's state should read"));
+    (counters.offline_process_calls, counters.process_calls)
+}
+
+#[test]
+fn every_block_of_an_offline_instance_tells_the_plugin_the_pass_is_offline() {
+    let _serial = serial_plugin_test();
+    if fixture_info().is_none() {
+        return;
+    }
+    assert_eq!(
+        process_calls_told_offline(ProcessMode::Offline, 3),
+        (3, 3),
+        "the per-call process mode, which a plugin is told to read, must say offline on every block"
+    );
+}
+
+#[test]
+fn no_block_of_a_realtime_instance_is_told_the_pass_is_offline() {
+    let _serial = serial_plugin_test();
+    if fixture_info().is_none() {
+        return;
+    }
+    assert_eq!(process_calls_told_offline(ProcessMode::Realtime, 3), (0, 3));
+}
+
 /// One message of each kind that has no VST3 event of its own, on distinct
 /// channels, with a pitch bend whose LSB (0x34) and MSB (0x24) differ.
 fn controller_messages() -> [MidiEventKind; 4] {

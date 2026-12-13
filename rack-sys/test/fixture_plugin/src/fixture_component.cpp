@@ -49,6 +49,8 @@ public:
 	tresult PLUGIN_API process (ProcessData& data) SMTG_OVERRIDE
 	{
 		process_calls.fetch_add (1, std::memory_order_relaxed);
+		if (data.processMode == kOffline)
+			offline_process_calls.fetch_add (1, std::memory_order_relaxed);
 		bool send_message = false;
 		bool report_mode = false;
 		if (IEventList* events = data.inputEvents)
@@ -190,6 +192,7 @@ public:
 		words[3 + kParamCount] = events_received.load (std::memory_order_relaxed);
 		for (int32 slot = 0; slot < kEventLogSize; ++slot)
 			words[4 + kParamCount + slot] = event_log[slot].load (std::memory_order_relaxed);
+		words[kComponentStateWords - 2] = offline_process_calls.load (std::memory_order_relaxed);
 		static_assert (sizeof (double) == sizeof (uint64), "a double fills one state word");
 		std::memcpy (&words[kComponentStateWords - 1], &mode, sizeof (mode));
 		return state->write (words.data (), static_cast<int32> (sizeof (words)), nullptr);
@@ -235,6 +238,7 @@ private:
 	bool echo {false};
 	ParamValue mode {kModeStart};
 	std::atomic<uint64> process_calls {0};
+	std::atomic<uint64> offline_process_calls {0};
 	std::atomic<uint64> set_processing_false_calls {0};
 	std::atomic<uint64> messages_received {0};
 	std::array<std::atomic<uint64>, kParamCount> points_received {};

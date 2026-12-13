@@ -1357,6 +1357,12 @@ int rack_vst3_plugin_initialize(RackVST3Plugin* plugin, double sample_rate, uint
     // (if prepare allocates buffers and we replace channelBuffers32 with Rust
     // pointers, the destructor would try to free our Rust memory).
     plugin->proc.process_data.prepare(*plugin->component, 0, kSample32);
+    // Every process() call tells the plugin which kind of pass it is in
+    // through ProcessData::processMode as well as through the setup above, and
+    // the specification tells a plugin to read it per call. ProcessData starts
+    // at kRealtime, so without this a plugin that reads the per-call field
+    // renders an offline pass at real-time quality.
+    plugin->proc.process_data.processMode = mode;
 
     // Allocate a silent dummy buffer for aux output buses we don't capture,
     // and a zeroed silence buffer for input buses no caller feeds (see

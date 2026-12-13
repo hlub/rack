@@ -119,6 +119,8 @@ pub(crate) fn load_fixture() -> Option<Vst3Plugin> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FixtureCounters {
     pub(crate) process_calls: u64,
+    /// How many of those calls carried `ProcessData::processMode == kOffline`.
+    pub(crate) offline_process_calls: u64,
     pub(crate) set_processing_false_calls: u64,
     pub(crate) component_messages: u64,
     pub(crate) points: [u64; param::COUNT],
@@ -174,7 +176,7 @@ pub(crate) fn parse_fixture_state(state: &[u8]) -> FixtureCounters {
     let component = &state[4..4 + component_size];
     let controller = &state[4 + component_size..];
     assert_eq!(read_u32(component, 0), COMPONENT_STATE_MAGIC, "component state magic");
-    assert_eq!(component.len(), 4 + 8 * (3 + param::COUNT + 1 + EVENT_LOG_SIZE + 1), "component state size");
+    assert_eq!(component.len(), 4 + 8 * (3 + param::COUNT + 1 + EVENT_LOG_SIZE + 1 + 1), "component state size");
     assert_eq!(read_u32(controller, 0), CONTROLLER_STATE_MAGIC, "controller state magic");
     let mut points = [0u64; param::COUNT];
     for (index, slot) in points.iter_mut().enumerate() {
@@ -193,6 +195,7 @@ pub(crate) fn parse_fixture_state(state: &[u8]) -> FixtureCounters {
         events_received,
         events,
         process_calls: read_u64(component, 4),
+        offline_process_calls: read_u64(component, 4 + 8 * (3 + param::COUNT + 1 + EVENT_LOG_SIZE)),
         set_processing_false_calls: read_u64(component, 12),
         component_messages: read_u64(component, 20),
         points,
