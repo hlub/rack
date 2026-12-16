@@ -49,6 +49,7 @@ public:
 	tresult PLUGIN_API process (ProcessData& data) SMTG_OVERRIDE
 	{
 		process_calls.fetch_add (1, std::memory_order_relaxed);
+		record_context (data.processContext);
 		if (data.processMode == kOffline)
 			offline_process_calls.fetch_add (1, std::memory_order_relaxed);
 		bool send_message = false;
@@ -192,6 +193,9 @@ public:
 		words[3 + kParamCount] = events_received.load (std::memory_order_relaxed);
 		for (int32 slot = 0; slot < kEventLogSize; ++slot)
 			words[4 + kParamCount + slot] = event_log[slot].load (std::memory_order_relaxed);
+		for (int32 slot = 0; slot < kContextWords; ++slot)
+			words[kComponentStateWords - 2 - kContextWords + slot] =
+			    context_words[slot].load (std::memory_order_relaxed);
 		words[kComponentStateWords - 2] = offline_process_calls.load (std::memory_order_relaxed);
 		static_assert (sizeof (double) == sizeof (uint64), "a double fills one state word");
 		std::memcpy (&words[kComponentStateWords - 1], &mode, sizeof (mode));
@@ -216,6 +220,22 @@ public:
 	}
 
 private:
+	// Keeps the process context of the latest call, as the words fixture_ids.h lists.
+	void record_context (const ProcessContext* context)
+	{
+		uint64 words[kContextWords] = {};
+		if (context)
+		{
+			words[0] = static_cast<uint32> (context->state);
+			words[1] = static_cast<uint64> (static_cast<uint32> (context->timeSigNumerator));
+			words[2] = static_cast<uint64> (static_cast<uint32> (context->timeSigDenominator));
+			std::memcpy (&words[3], &context->barPositionMusic, sizeof (double));
+			std::memcpy (&words[4], &context->projectTimeMusic, sizeof (double));
+		}
+		for (int32 slot = 0; slot < kContextWords; ++slot)
+			context_words[slot].store (words[slot], std::memory_order_relaxed);
+	}
+
 	// Appends an input event to the log: its type in the low 16 bits and, for a
 	// legacy MIDI controller event, its control number, channel, value and
 	// value2 in the next four bytes (see fixture_ids.h).
@@ -244,6 +264,7 @@ private:
 	std::array<std::atomic<uint64>, kParamCount> points_received {};
 	std::atomic<uint64> events_received {0};
 	std::array<std::atomic<uint64>, kEventLogSize> event_log {};
+	std::array<std::atomic<uint64>, kContextWords> context_words {};
 };
 
 FUnknown* createFixtureComponent (void* context)

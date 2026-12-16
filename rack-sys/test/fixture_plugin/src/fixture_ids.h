@@ -75,8 +75,12 @@ static constexpr double kReportedMode = 0.9;
 
 // How many of the most recent input events the component keeps.
 static constexpr int kEventLogSize = 8;
+// How many words of the last ProcessContext the component keeps: its state
+// flags, timeSigNumerator, timeSigDenominator, then barPositionMusic and
+// projectTimeMusic as the bits of a double.
+static constexpr int kContextWords = 5;
 // How many uint64 words follow the component state's magic.
-static constexpr int kComponentStateWords = 3 + kParamCount + 1 + kEventLogSize + 1 + 1;
+static constexpr int kComponentStateWords = 3 + kParamCount + 1 + kEventLogSize + kContextWords + 1 + 1;
 
 // First word of the component's state, then (each a little-endian uint64):
 // process calls, setProcessing(false) calls, messages the component received,
@@ -86,8 +90,10 @@ static constexpr int kComponentStateWords = 3 + kParamCount + 1 + kEventLogSize 
 // and, when it is a legacy MIDI controller event, its controlNumber in bits
 // 16-23, channel in 24-31, value in 32-39 and value2 in 40-47. The component
 // also hands every legacy MIDI controller event back on its MIDI output bus.
-// The word before the last is how many process calls carried
-// ProcessData::processMode == kOffline. The last word is the component's kMode
+// After the event log come the kContextWords words of the ProcessContext the
+// most recent process call was given (all zero if it was given none, or if
+// there was no call yet). The word before the last is how many process calls
+// carried ProcessData::processMode == kOffline. The last word is the component's kMode
 // value as the bits of a double.
 static constexpr Steinberg::uint32 kComponentStateMagic = 0x52465843; // "RFXC"
 // First word of the controller's state, then one uint64: messages the

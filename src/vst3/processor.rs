@@ -42,6 +42,37 @@ pub struct ExtraInputBus<'a> {
     pub channels: &'a [&'a [f32]],
 }
 
+/// The bar a host tells a plugin it is in: where the bar starts and its time
+/// signature. See [`Transport::bar`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BarPosition {
+    /// The start of the bar the position falls in, in quarter notes. It is
+    /// the plugin's `barPositionMusic`.
+    pub position_music: f64,
+    /// The time signature's numerator (the 7 of 7/8), at least 1.
+    pub numerator: u8,
+    /// The time signature's denominator (the 8 of 7/8), at least 1.
+    pub denominator: u8,
+}
+
+/// What the host tells a plugin about the transport for the next block; see
+/// [`Vst3Processor::set_transport`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Transport {
+    /// Tempo in beats (quarter notes) per minute.
+    pub tempo: f64,
+    /// Whether the transport is running.
+    pub playing: bool,
+    /// The host's position in samples.
+    pub project_time_samples: i64,
+    /// The same position in quarter notes (1.0 is one quarter note).
+    pub project_time_music: f64,
+    /// The bar the position falls in, or `None` when the host has none to
+    /// report. The plugin is told a valid bar position and a valid time
+    /// signature when this is `Some`, and told neither when it is `None`.
+    pub bar: Option<BarPosition>,
+}
+
 /// The audio bus layout recorded at initialization: bus 0's channel count in
 /// each direction, and every declared bus's. Copied into both halves so
 /// neither asks the plugin for it again.
@@ -644,10 +675,16 @@ impl Vst3Processor {
     /// advanced internally, so a plugin loaded or re-initialized partway
     /// through a session is told where the host really is rather than
     /// starting again from zero. `project_time_music` is the same position
-    /// in quarter notes (1.0 is one quarter note) and `bar_position_music`
-    /// the start of the bar containing it, also in quarter notes; both are
-    /// advertised to the plugin as valid, so a host with no musical position
-    /// to report passes 0.0 and thereby claims bar 1, beat 1.
+    /// in quarter notes (1.0 is one quarter note) and is advertised to the
+    /// plugin as valid.
+    ///
+    /// The bar is advertised only when the host has one. With
+    /// `bar: Some(..)` the plugin is told the bar's start (`barPositionMusic`)
+    /// and its time signature, and both `kBarPositionValid` and
+    /// `kTimeSigValid` are set. With `bar: None` both are cleared, and the
+    /// fields a plugin might read without checking the flags are a bar at 0.0
+    /// in 4/4, never an earlier call's bar. A freshly initialized instance
+    /// advertises neither flag until a call gives it a bar.
     ///
     /// It writes directly into the plugin's persistent process context with
     /// no queuing or locking, which `&mut self` makes sound: only the holder
@@ -657,29 +694,28 @@ impl Vst3Processor {
     /// # Errors
     ///
     /// Returns an error if the plugin has not been initialized.
-    pub fn set_transport(
-        &mut self,
-        tempo: f64,
-        playing: bool,
-        project_time_samples: i64,
-        project_time_music: f64,
-        bar_position_music: f64,
-    ) -> Result<()> {
+    pub fn set_transport(&mut self, transport: &Transport) -> Result<()> {
         if !self.is_initialized() {
             return Err(Error::NotInitialized);
         }
-        // SAFETY: the instance is live; the function writes only the
-        // processor's own process context.
-        let result = unsafe {
-            ffi::rack_vst3_plugin_set_transport(
-                self.inner.as_ptr(),
-                tempo,
-                i32::from(playing),
-                project_time_samples,
-                project_time_music,
-                bar_position_music,
-            )
+        let (bar_known, bar_position_music, time_sig_numerator, time_sig_denominator) = match transport.bar {
+            Some(bar) => (1, bar.position_music, i32::from(bar.numerator), i32::from(bar.denominator)),
+            None => (0, 0.0, 4, 4),
         };
+        let raw = ffi::RackVST3Transport {
+            tempo: transport.tempo,
+            playing: i32::from(transport.playing),
+            project_time_samples: transport.project_time_samples,
+            project_time_music: transport.project_time_music,
+            bar_known,
+            bar_position_music,
+            time_sig_numerator,
+            time_sig_denominator,
+        };
+        // SAFETY: the instance is live; `raw` outlives the call, which reads it
+        // only during the call and writes only the processor's own process
+        // context.
+        let result = unsafe { ffi::rack_vst3_plugin_set_transport(self.inner.as_ptr(), &raw) };
         if result != ffi::RACK_VST3_OK {
             return Err(map_error(result));
         }

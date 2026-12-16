@@ -1385,21 +1385,22 @@ int rack_vst3_plugin_initialize(RackVST3Plugin* plugin, double sample_rate, uint
     // every real host tempo/transport/position change.
     //
     // Only the flags this library can actually back with host-supplied data
-    // are advertised. kTimeSigValid, kSmpteValid and kClockValid are
-    // deliberately NOT set: nothing in this C API carries a time signature,
-    // an SMPTE offset/frame rate or a MIDI clock distance, so claiming they
-    // are valid would point a plugin that trusts them at a placeholder (the
-    // 4/4 below) or at memset-zero garbage (a 0 fps frame rate, a
-    // "next MIDI clock is this instant" 0). Unclaimed lets the plugin fall
-    // back to its own defaults instead. The 4/4 is still written so a plugin
-    // that reads the fields without checking the flag -- a common enough
-    // real-world sloppiness -- finds a sane time signature rather than 0/0.
+    // are advertised. kBarPositionValid and kTimeSigValid are set by
+    // rack_vst3_plugin_set_transport when, and only when, the host gives it a
+    // bar; kSmpteValid and kClockValid are deliberately NOT set, since
+    // nothing in this C API carries an SMPTE offset/frame rate or a MIDI
+    // clock distance. Claiming a flag would point a plugin that trusts it at
+    // a placeholder (the 4/4 below) or at memset-zero garbage (a 0 fps frame
+    // rate, a "next MIDI clock is this instant" 0). Unclaimed lets the plugin
+    // fall back to its own defaults instead. The 4/4 is still written so a
+    // plugin that reads the fields without checking the flag -- a common
+    // enough real-world sloppiness -- finds a sane time signature rather
+    // than 0/0.
     memset(&plugin->proc.process_context, 0, sizeof(ProcessContext));
     plugin->proc.process_context.state =
         ProcessContext::kPlaying |
         ProcessContext::kTempoValid |
-        ProcessContext::kProjectTimeMusicValid |
-        ProcessContext::kBarPositionValid;
+        ProcessContext::kProjectTimeMusicValid;
     plugin->proc.process_context.sampleRate = sample_rate;
     plugin->proc.process_context.tempo = 120.0;
     plugin->proc.process_context.timeSigNumerator = 4;
@@ -2433,18 +2434,21 @@ int rack_vst3_plugin_refresh_parameter_titles(RackVST3Plugin* plugin) {
 // process_context safe within process() itself.
 int rack_vst3_plugin_set_transport(
     RackVST3Plugin* plugin,
-    double tempo,
-    int32_t playing,
-    int64_t project_time_samples,
-    double project_time_music,
-    double bar_position_music)
+    const RackVST3Transport* transport)
 {
     if (!plugin || !plugin->fixed.initialized) {
         return RACK_VST3_ERROR_NOT_INITIALIZED;
     }
+    if (!transport) {
+        return RACK_VST3_ERROR_INVALID_PARAM;
+    }
+    if (transport->bar_known &&
+        (transport->time_sig_numerator <= 0 || transport->time_sig_denominator <= 0)) {
+        return RACK_VST3_ERROR_INVALID_PARAM;
+    }
 
-    plugin->proc.process_context.tempo = tempo;
-    if (playing) {
+    plugin->proc.process_context.tempo = transport->tempo;
+    if (transport->playing) {
         plugin->proc.process_context.state |= ProcessContext::kPlaying;
     } else {
         plugin->proc.process_context.state &= ~ProcessContext::kPlaying;
@@ -2457,9 +2461,24 @@ int rack_vst3_plugin_set_transport(
     // the rest of the host is minutes in, and would count only the blocks
     // this one instance happened to process. The host knows where it is;
     // this library does not.
-    plugin->proc.process_context.projectTimeSamples = project_time_samples;
-    plugin->proc.process_context.projectTimeMusic = project_time_music;
-    plugin->proc.process_context.barPositionMusic = bar_position_music;
+    plugin->proc.process_context.projectTimeSamples = transport->project_time_samples;
+    plugin->proc.process_context.projectTimeMusic = transport->project_time_music;
+
+    // The bar, only when the host has one: both flags are set together and
+    // cleared together, and the fields never keep an earlier call's bar.
+    if (transport->bar_known) {
+        plugin->proc.process_context.barPositionMusic = transport->bar_position_music;
+        plugin->proc.process_context.timeSigNumerator = transport->time_sig_numerator;
+        plugin->proc.process_context.timeSigDenominator = transport->time_sig_denominator;
+        plugin->proc.process_context.state |=
+            ProcessContext::kBarPositionValid | ProcessContext::kTimeSigValid;
+    } else {
+        plugin->proc.process_context.barPositionMusic = 0.0;
+        plugin->proc.process_context.timeSigNumerator = 4;
+        plugin->proc.process_context.timeSigDenominator = 4;
+        plugin->proc.process_context.state &=
+            ~(ProcessContext::kBarPositionValid | ProcessContext::kTimeSigValid);
+    }
 
     return RACK_VST3_OK;
 }

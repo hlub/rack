@@ -28,6 +28,21 @@ pub struct RackVST3StateBlob {
     _private: [u8; 0],
 }
 
+/// The transport the host tells a plugin about for the next block; the C
+/// struct of the same name in `rack_vst3.h`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct RackVST3Transport {
+    pub tempo: f64,
+    pub playing: i32,
+    pub project_time_samples: i64,
+    pub project_time_music: f64,
+    pub bar_known: i32,
+    pub bar_position_music: f64,
+    pub time_sig_numerator: i32,
+    pub time_sig_denominator: i32,
+}
+
 // Plugin type enum
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -736,8 +751,8 @@ extern "C" {
         channel: c_int,
     ) -> u32;
 
-    /// Update the plugin's live process context tempo/playback state and
-    /// host position.
+    /// Update the plugin's live process context from the host's transport:
+    /// tempo, playback state, position and, when the host has one, the bar.
     ///
     /// # Returns
     ///
@@ -753,20 +768,23 @@ extern "C" {
     ///   -- the caller must call this only from the same thread that calls
     ///   `rack_vst3_plugin_process`, immediately before it, never
     ///   concurrently with a `process` call in flight.
+    /// - `transport` must point to a valid [`RackVST3Transport`]; it is read
+    ///   during the call only. A null pointer, or a bar (`bar_known` nonzero)
+    ///   with a non-positive numerator or denominator, returns
+    ///   `RACK_VST3_ERROR_INVALID_PARAM` and changes nothing.
     /// - `playing` is nonzero for "transport playing", zero for "stopped".
-    /// - `project_time_samples`, `project_time_music` (quarter notes) and
-    ///   `bar_position_music` (the containing bar's start, in quarter notes)
-    ///   are the host's own position, written verbatim into
-    ///   `projectTimeSamples`/`projectTimeMusic`/`barPositionMusic`. This
-    ///   call is the only writer of all three; nothing advances them
-    ///   internally.
+    /// - `project_time_samples` and `project_time_music` (quarter notes) are
+    ///   the host's own position, written verbatim into
+    ///   `projectTimeSamples`/`projectTimeMusic`. This call is the only
+    ///   writer of both; nothing advances them internally.
+    /// - When `bar_known` is nonzero, `bar_position_music` (the containing
+    ///   bar's start, in quarter notes) and the time signature are written
+    ///   and `kBarPositionValid` and `kTimeSigValid` are both set; when it is
+    ///   zero both flags are cleared and the three fields are reset to a bar
+    ///   at 0.0 in 4/4. Initialize advertises neither flag.
     pub fn rack_vst3_plugin_set_transport(
         plugin: *mut RackVST3Plugin,
-        tempo: f64,
-        playing: i32,
-        project_time_samples: i64,
-        project_time_music: f64,
-        bar_position_music: f64,
+        transport: *const RackVST3Transport,
     ) -> c_int;
 
     /// Get parameter info (name, min, max, default, unit)

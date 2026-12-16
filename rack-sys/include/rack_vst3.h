@@ -576,26 +576,52 @@ void rack_vst3_plugin_discarded_messages(RackVST3Plugin* plugin, uint64_t* compo
 // Thread-safety: the controller half's.
 int rack_vst3_plugin_refresh_parameter_titles(RackVST3Plugin* plugin);
 
-// Update the plugin's live process context: tempo (BPM), playback state
-// (nonzero = playing, zero = stopped) and the host's current position.
+// What the host tells a plugin about the transport for the next block.
+// tempo is in BPM; playing is nonzero while the transport runs;
+// project_time_samples is the host's position in samples and
+// project_time_music the same position in quarter notes (1.0 == one quarter
+// note). bar_known says whether the host has a bar to report: when nonzero,
+// bar_position_music (the start of the bar the position falls in, in quarter
+// notes) and time_sig_numerator / time_sig_denominator (the bar's time
+// signature, for example 7 and 8) are valid; when zero those three fields are
+// ignored.
+typedef struct {
+    double tempo;
+    int32_t playing;
+    int64_t project_time_samples;
+    double project_time_music;
+    int32_t bar_known;
+    double bar_position_music;
+    int32_t time_sig_numerator;
+    int32_t time_sig_denominator;
+} RackVST3Transport;
+
+// Update the plugin's live process context from the host's transport.
 // Writes directly into the plugin's persistent ProcessContext (built once
 // during initialize and never rebuilt), which the plugin reads on every
 // subsequent process() call.
 //
-// The three position arguments map onto the VST3 ProcessContext fields of
-// the same names, and this call is the ONLY thing that ever writes them:
+// tempo, playing, project_time_samples and project_time_music are written
+// every call, and this call is the ONLY thing that ever writes the position
+// fields:
 //   project_time_samples -> projectTimeSamples, the host's position in
 //     samples. This library never advances it itself, so a plugin loaded
 //     partway through a session, or one re-initialized mid-session, is told
 //     where the host really is rather than restarting from sample zero.
 //   project_time_music   -> projectTimeMusic, the same position in quarter
-//     notes (1.0 == one quarter note); kProjectTimeMusicValid is advertised.
-//   bar_position_music   -> barPositionMusic, the start of the bar that
-//     position falls in, also in quarter notes; kBarPositionValid is
-//     advertised.
-// A host with no musical position to report should pass 0.0 for both
-// musical values; the flags are advertised unconditionally, so a caller that
-// cannot supply real ones is claiming bar 1, beat 1.
+//     notes; kProjectTimeMusicValid is advertised.
+//
+// The bar is advertised only when the host has one. With bar_known nonzero,
+// barPositionMusic, timeSigNumerator and timeSigDenominator are written from
+// the struct and kBarPositionValid and kTimeSigValid are both set. With
+// bar_known zero both flags are cleared and the three fields are reset to a
+// bar starting at 0.0 in 4/4, so a plugin that reads them without checking
+// the flag finds a sane time signature rather than 0/0 or an earlier call's
+// bar. Initialize advertises neither flag: until a call carries a bar, a
+// plugin is told nothing about one. A struct rather than more positional
+// arguments, so a swapped numerator and denominator cannot compile silently.
+// A null transport, or a bar whose time_sig_numerator or time_sig_denominator
+// is not positive, returns RACK_VST3_ERROR_INVALID_PARAM and changes nothing.
 //
 // Thread-safety: unlike rack_vst3_plugin_queue_parameter_change (queued for
 // the audio thread to apply on its own next process() call), this writes
@@ -606,11 +632,7 @@ int rack_vst3_plugin_refresh_parameter_titles(RackVST3Plugin* plugin);
 // Returns 0 on success, negative error code on failure.
 int rack_vst3_plugin_set_transport(
     RackVST3Plugin* plugin,
-    double tempo,
-    int32_t playing,
-    int64_t project_time_samples,
-    double project_time_music,
-    double bar_position_music);
+    const RackVST3Transport* transport);
 
 // Get parameter info
 // name: output buffer for parameter name (allocated by caller)

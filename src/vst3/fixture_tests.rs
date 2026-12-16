@@ -6,8 +6,9 @@ use crate::{MidiEvent, MidiEventKind, PluginInstance, PluginScanner, ProcessMode
 
 use super::test_support::{
     control_number, fixture_info, load_fixture, parse_fixture_state, serial_plugin_test, Buffers,
-    ReceivedEvent, FIXTURE_BLOCK,
+    ReceivedContext, ReceivedEvent, FIXTURE_BLOCK,
 };
+use super::{BarPosition, Transport};
 
 /// Every bus fact the controller half answers without a plugin call.
 fn bus_facts(plugin: &super::Vst3Plugin) -> (Vec<(usize, String)>, Vec<(usize, String)>, bool) {
@@ -152,4 +153,80 @@ fn a_controller_event_the_plugin_emits_decodes_to_the_message_that_was_sent() {
         .expect("the fixture should process");
 
     assert_eq!(emitted, sent, "the fixture hands each controller event back, and rack decodes it");
+}
+
+/// Process one block through the fixture after telling it `transport`, and return the
+/// process context that block was given, or `None` when the fixture is not built.
+fn context_told(plugin: &mut super::Vst3Plugin, transport: Option<&Transport>) -> ReceivedContext {
+    if let Some(transport) = transport {
+        plugin.set_transport(transport).expect("the transport should be accepted");
+    }
+    let mut buffers = Buffers::new(plugin.input_channels(), plugin.output_channels());
+    buffers
+        .with(|inputs, outputs| plugin.process(inputs, outputs, FIXTURE_BLOCK))
+        .expect("the fixture should process");
+    parse_fixture_state(&plugin.get_state().expect("the fixture's state should read")).context
+}
+
+fn transport_with(bar: Option<BarPosition>) -> Transport {
+    Transport { tempo: 90.0, playing: true, project_time_samples: 48000, project_time_music: 3.0, bar }
+}
+
+#[test]
+fn a_bar_given_reaches_the_plugin_with_both_flags_and_its_exact_values() {
+    let _serial = serial_plugin_test();
+    let Some(mut plugin) = load_fixture() else { return };
+    let bar = BarPosition { position_music: 1.5, numerator: 7, denominator: 8 };
+    let context = context_told(&mut plugin, Some(&transport_with(Some(bar))));
+    assert_ne!(context.state & ReceivedContext::BAR_POSITION_VALID, 0, "the bar position is valid");
+    assert_ne!(context.state & ReceivedContext::TIME_SIG_VALID, 0, "the time signature is valid");
+    assert_ne!(context.state & ReceivedContext::PLAYING, 0);
+    assert_ne!(context.state & ReceivedContext::PROJECT_TIME_MUSIC_VALID, 0);
+    assert_eq!((context.time_sig_numerator, context.time_sig_denominator), (7, 8));
+    assert_eq!(context.bar_position_music, 1.5);
+    assert_eq!(context.project_time_music, 3.0);
+}
+
+#[test]
+fn no_bar_given_clears_both_flags_and_leaves_a_four_four_placeholder() {
+    let _serial = serial_plugin_test();
+    let Some(mut plugin) = load_fixture() else { return };
+    let context = context_told(&mut plugin, Some(&transport_with(None)));
+    assert_eq!(context.state & ReceivedContext::BAR_POSITION_VALID, 0, "no bar position claimed");
+    assert_eq!(context.state & ReceivedContext::TIME_SIG_VALID, 0, "no time signature claimed");
+    assert_ne!(context.state & ReceivedContext::PLAYING, 0, "the rest of the transport still arrives");
+    assert_ne!(context.state & ReceivedContext::PROJECT_TIME_MUSIC_VALID, 0);
+    assert_eq!((context.time_sig_numerator, context.time_sig_denominator), (4, 4));
+    assert_eq!(context.bar_position_music, 0.0);
+    assert_eq!(context.project_time_music, 3.0);
+}
+
+#[test]
+fn a_second_transport_overwrites_the_first_including_taking_the_bar_back() {
+    let _serial = serial_plugin_test();
+    let Some(mut plugin) = load_fixture() else { return };
+    let three_four = BarPosition { position_music: 3.0, numerator: 3, denominator: 4 };
+    let with_bar = context_told(&mut plugin, Some(&transport_with(Some(three_four))));
+    assert_eq!((with_bar.time_sig_numerator, with_bar.time_sig_denominator), (3, 4));
+
+    let six_eight = BarPosition { position_music: 4.5, numerator: 6, denominator: 8 };
+    let replaced = context_told(&mut plugin, Some(&transport_with(Some(six_eight))));
+    assert_eq!((replaced.time_sig_numerator, replaced.time_sig_denominator), (6, 8));
+    assert_eq!(replaced.bar_position_music, 4.5);
+
+    let without = context_told(&mut plugin, Some(&transport_with(None)));
+    assert_eq!(without.state & (ReceivedContext::BAR_POSITION_VALID | ReceivedContext::TIME_SIG_VALID), 0);
+    assert_eq!((without.time_sig_numerator, without.time_sig_denominator), (4, 4));
+    assert_eq!(without.bar_position_music, 0.0, "an earlier bar is not left behind");
+}
+
+#[test]
+fn a_fresh_instance_advertises_neither_a_bar_position_nor_a_time_signature() {
+    let _serial = serial_plugin_test();
+    let Some(mut plugin) = load_fixture() else { return };
+    let context = context_told(&mut plugin, None);
+    assert_eq!(context.state & (ReceivedContext::BAR_POSITION_VALID | ReceivedContext::TIME_SIG_VALID), 0);
+    assert_ne!(context.state & ReceivedContext::PLAYING, 0, "the initial playing state is unchanged");
+    assert_ne!(context.state & ReceivedContext::PROJECT_TIME_MUSIC_VALID, 0);
+    assert_eq!((context.time_sig_numerator, context.time_sig_denominator), (4, 4));
 }

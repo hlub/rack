@@ -257,16 +257,8 @@ impl Vst3Plugin {
     /// # Errors
     ///
     /// Returns an error if the plugin has not been initialized.
-    pub fn set_transport(
-        &mut self,
-        tempo: f64,
-        playing: bool,
-        project_time_samples: i64,
-        project_time_music: f64,
-        bar_position_music: f64,
-    ) -> Result<()> {
-        self.processor
-            .set_transport(tempo, playing, project_time_samples, project_time_music, bar_position_music)
+    pub fn set_transport(&mut self, transport: &super::Transport) -> Result<()> {
+        self.processor.set_transport(transport)
     }
 
     /// Number of audio input channels the plugin's main bus expects, as

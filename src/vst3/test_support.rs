@@ -63,6 +63,8 @@ pub(crate) mod control_number {
 /// How many of the most recent input events the fixture keeps; mirrors
 /// `kEventLogSize` in `fixture_ids.h`.
 const EVENT_LOG_SIZE: usize = 8;
+/// How many words of the last process context the fixture keeps.
+const CONTEXT_WORDS: usize = 5;
 
 const COMPONENT_STATE_MAGIC: u32 = 0x5246_5843;
 const CONTROLLER_STATE_MAGIC: u32 = 0x5246_5852;
@@ -116,7 +118,7 @@ pub(crate) fn load_fixture() -> Option<Vst3Plugin> {
 /// What the fixture recorded, read back out of a state blob in rack's
 /// format: a little-endian `u32` component-state size, the component's state,
 /// then the controller's.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FixtureCounters {
     pub(crate) process_calls: u64,
     /// How many of those calls carried `ProcessData::processMode == kOffline`.
@@ -129,6 +131,31 @@ pub(crate) struct FixtureCounters {
     pub(crate) events_received: u64,
     /// The last (at most eight) input events, oldest first.
     pub(crate) events: Vec<ReceivedEvent>,
+    /// The process context the latest process call was given.
+    pub(crate) context: ReceivedContext,
+}
+
+/// The `ProcessContext` fields the fixture records on every process call. All
+/// zero before the first call.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ReceivedContext {
+    /// `ProcessContext::state`, the flags.
+    pub(crate) state: u32,
+    pub(crate) time_sig_numerator: u32,
+    pub(crate) time_sig_denominator: u32,
+    pub(crate) bar_position_music: f64,
+    pub(crate) project_time_music: f64,
+}
+
+impl ReceivedContext {
+    /// `kPlaying` of the VST3 SDK's `ProcessContext::StatesAndFlags`.
+    pub(crate) const PLAYING: u32 = 1 << 1;
+    /// `kProjectTimeMusicValid`.
+    pub(crate) const PROJECT_TIME_MUSIC_VALID: u32 = 1 << 9;
+    /// `kBarPositionValid`.
+    pub(crate) const BAR_POSITION_VALID: u32 = 1 << 11;
+    /// `kTimeSigValid`.
+    pub(crate) const TIME_SIG_VALID: u32 = 1 << 13;
 }
 
 /// One input event as the fixture saw it. The legacy fields are zero for an
@@ -176,7 +203,7 @@ pub(crate) fn parse_fixture_state(state: &[u8]) -> FixtureCounters {
     let component = &state[4..4 + component_size];
     let controller = &state[4 + component_size..];
     assert_eq!(read_u32(component, 0), COMPONENT_STATE_MAGIC, "component state magic");
-    assert_eq!(component.len(), 4 + 8 * (3 + param::COUNT + 1 + EVENT_LOG_SIZE + 1 + 1), "component state size");
+    assert_eq!(component.len(), 4 + 8 * (3 + param::COUNT + 1 + EVENT_LOG_SIZE + CONTEXT_WORDS + 1 + 1), "component state size");
     assert_eq!(read_u32(controller, 0), CONTROLLER_STATE_MAGIC, "controller state magic");
     let mut points = [0u64; param::COUNT];
     for (index, slot) in points.iter_mut().enumerate() {
@@ -191,11 +218,19 @@ pub(crate) fn parse_fixture_state(state: &[u8]) -> FixtureCounters {
             ReceivedEvent::unpack(read_u64(component, 4 + 8 * (3 + param::COUNT + 1 + slot)))
         })
         .collect();
+    let context_at = 4 + 8 * (3 + param::COUNT + 1 + EVENT_LOG_SIZE);
     FixtureCounters {
         events_received,
         events,
         process_calls: read_u64(component, 4),
-        offline_process_calls: read_u64(component, 4 + 8 * (3 + param::COUNT + 1 + EVENT_LOG_SIZE)),
+        offline_process_calls: read_u64(component, 4 + 8 * (3 + param::COUNT + 1 + EVENT_LOG_SIZE + CONTEXT_WORDS)),
+        context: ReceivedContext {
+            state: u32::try_from(read_u64(component, context_at)).expect("flags fit 32 bits"),
+            time_sig_numerator: u32::try_from(read_u64(component, context_at + 8)).expect("numerator fits"),
+            time_sig_denominator: u32::try_from(read_u64(component, context_at + 16)).expect("denominator fits"),
+            bar_position_music: f64::from_bits(read_u64(component, context_at + 24)),
+            project_time_music: f64::from_bits(read_u64(component, context_at + 32)),
+        },
         set_processing_false_calls: read_u64(component, 12),
         component_messages: read_u64(component, 20),
         points,
